@@ -222,9 +222,9 @@ app.get('/api/vehicles/:id/transactions', (req, res) => {
         });
 });
 
-// Add vehicle transaction
+// Add vehicle transaction (Enhanced for all types)
 app.post('/api/vehicles/:id/transactions', (req, res) => {
-    const { type, amount, description } = req.body;
+    const { type, amount, description, fuel_liters, odometer_reading, metadata } = req.body;
     const vehicleId = req.params.id;
     const date = new Date().toISOString();
 
@@ -234,55 +234,201 @@ app.post('/api/vehicles/:id/transactions', (req, res) => {
         if (!vehicle) return res.status(404).json({ error: "Vehicle not found" });
 
         let newBalance = vehicle.custody_balance || 0;
+
+        // Update balance based on transaction type
+        // Types: custody_in, trip_expense, violation, fuel, maintenance, trip_revenue
         if (type === 'custody_in') {
             newBalance += Number(amount);
-        } else if (type === 'trip_expense') {
+        } else if (['trip_expense', 'violation', 'fuel', 'maintenance'].includes(type)) {
             newBalance -= Number(amount);
+        } else if (type === 'trip_revenue') {
+            newBalance += Number(amount);
         }
 
-        // Insert transaction
-        db.run(`INSERT INTO vehicle_transactions (vehicle_id, date, type, amount, description, balance_after) 
-                VALUES (?, ?, ?, ?, ?, ?)`,
-            [vehicleId, date, type, amount, description, newBalance], function (err) {
+        // Insert transaction with new fields
+        const sql = `INSERT INTO vehicle_transactions 
+                    (vehicle_id, date, type, amount, description, balance_after, fuel_liters, odometer_reading, metadata) 
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+
+        db.run(sql, [
+            vehicleId,
+            date,
+            type,
+            amount,
+            description,
+            newBalance,
+            fuel_liters || null,
+            odometer_reading || null,
+            metadata ? JSON.stringify(metadata) : null
+        ], function (err) {
+            if (err) return res.status(400).json({ error: err.message });
+
+            const transactionId = this.lastID;
+
+            // Update vehicle balance
+            db.run("UPDATE vehicles SET custody_balance = ? WHERE id = ?", [newBalance, vehicleId], (err) => {
                 if (err) return res.status(400).json({ error: err.message });
 
-                // Update vehicle balance
-                db.run("UPDATE vehicles SET custody_balance = ? WHERE id = ?", [newBalance, vehicleId], (err) => {
-                    if (err) return res.status(400).json({ error: err.message });
+                // Add to treasury for custody_in
+                if (type === 'custody_in') {
+                    db.run(`INSERT INTO transactions (date, type, category, amount, person_name, description, ref_id) 
+                        VALUES (?, ?, ?, ?, ?, ?, ?)`,
+                        [date, 'out', 'custody', amount, null, description, vehicleId]);
+                }
 
-                    // Also add to treasury if custody_in
-                    if (type === 'custody_in') {
-                        db.run(`INSERT INTO transactions (date, type, category, amount, person_name, description, ref_id) 
-                            VALUES (?, ?, ?, ?, ?, ?, ?)`,
-                            [date, 'out', 'custody', amount, null, description, vehicleId]);
-                    }
+                // Add to treasury for trip_revenue
+                if (type === 'trip_revenue') {
+                    db.run(`INSERT INTO transactions (date, type, category, amount, person_name, description, ref_id) 
+                        VALUES (?, ?, ?, ?, ?, ?, ?)`,
+                        [date, 'in', 'trip_revenue', amount, null, description, `vehicle_${vehicleId}`]);
+                }
 
-                    res.json({ id: this.lastID, vehicle_id: vehicleId, date, type, amount, description, balance_after: newBalance });
+                // If odometer reading is provided, save it separately
+                if (odometer_reading) {
+                    db.run(`INSERT INTO odometer_readings (vehicle_id, reading, date, notes) 
+                            VALUES (?, ?, ?, ?)`,
+                        [vehicleId, odometer_reading, date, description]);
+                }
+
+                res.json({
+                    id: transactionId,
+                    vehicle_id: vehicleId,
+                    date,
+                    type,
+                    amount,
+                    description,
+                    balance_after: newBalance,
+                    fuel_liters,
+                    odometer_reading
                 });
             });
+        });
     });
 });
 
-// Get vehicle statistics
+// Get vehicle statistics (Enhanced)
 app.get('/api/vehicles/:id/stats', (req, res) => {
     const vehicleId = req.params.id;
 
     db.all("SELECT * FROM vehicle_transactions WHERE vehicle_id = ?", [vehicleId], (err, transactions) => {
         if (err) return res.status(500).json({ error: err.message });
 
+        // Calculate stats for each type
         const custodyIn = transactions.filter(t => t.type === 'custody_in').reduce((sum, t) => sum + t.amount, 0);
         const tripExpenses = transactions.filter(t => t.type === 'trip_expense').reduce((sum, t) => sum + t.amount, 0);
-        const tripCount = transactions.filter(t => t.type === 'trip_expense').length;
+        const violations = transactions.filter(t => t.type === 'violation').reduce((sum, t) => sum + t.amount, 0);
+        const fuel = transactions.filter(t => t.type === 'fuel').reduce((sum, t) => sum + t.amount, 0);
+        const maintenance = transactions.filter(t => t.type === 'maintenance').reduce((sum, t) => sum + t.amount, 0);
+        const tripRevenue = transactions.filter(t => t.type === 'trip_revenue').reduce((sum, t) => sum + t.amount, 0);
+
+        const tripCount = transactions.filter(t => t.type === 'trip_expense' || t.type === 'trip_revenue').length;
+
+        // Fuel statistics
+        const fuelTransactions = transactions.filter(t => t.type === 'fuel' && t.fuel_liters);
+        const totalFuelLiters = fuelTransactions.reduce((sum, t) => sum + (t.fuel_liters || 0), 0);
 
         db.get("SELECT custody_balance FROM vehicles WHERE id = ?", [vehicleId], (err, vehicle) => {
             res.json({
                 total_custody_in: custodyIn,
                 total_trip_expenses: tripExpenses,
+                total_violations: violations,
+                total_fuel: fuel,
+                total_fuel_liters: totalFuelLiters,
+                total_maintenance: maintenance,
+                total_trip_revenue: tripRevenue,
                 trip_count: tripCount,
-                current_balance: vehicle ? vehicle.custody_balance : 0
+                current_balance: vehicle ? vehicle.custody_balance : 0,
+                net_profit: tripRevenue - (tripExpenses + violations + fuel + maintenance)
             });
         });
     });
+});
+
+// --- ODOMETER READINGS API ---
+// Get all odometer readings for a vehicle
+app.get('/api/vehicles/:id/odometer', (req, res) => {
+    db.all("SELECT * FROM odometer_readings WHERE vehicle_id = ? ORDER BY date DESC, id DESC",
+        [req.params.id], (err, rows) => {
+            if (err) return res.status(500).json({ error: err.message });
+            res.json(rows);
+        });
+});
+
+// Get latest odometer reading
+app.get('/api/vehicles/:id/odometer/latest', (req, res) => {
+    db.get("SELECT * FROM odometer_readings WHERE vehicle_id = ? ORDER BY date DESC, id DESC LIMIT 1",
+        [req.params.id], (err, row) => {
+            if (err) return res.status(500).json({ error: err.message });
+            res.json(row || null);
+        });
+});
+
+// Add odometer reading
+app.post('/api/vehicles/:id/odometer', (req, res) => {
+    const { reading, notes } = req.body;
+    const vehicleId = req.params.id;
+    const date = new Date().toISOString();
+
+    db.run(`INSERT INTO odometer_readings (vehicle_id, reading, date, notes) VALUES (?, ?, ?, ?)`,
+        [vehicleId, reading, date, notes || null], function (err) {
+            if (err) return res.status(400).json({ error: err.message });
+            res.json({ id: this.lastID, vehicle_id: vehicleId, reading, date, notes });
+        });
+});
+
+// Get fuel consumption statistics
+app.get('/api/vehicles/:id/fuel-consumption', (req, res) => {
+    const vehicleId = req.params.id;
+
+    // Get all fuel transactions with odometer readings
+    db.all(`SELECT * FROM vehicle_transactions 
+            WHERE vehicle_id = ? AND type = 'fuel' AND odometer_reading IS NOT NULL 
+            ORDER BY date ASC`,
+        [vehicleId], (err, fuelTxs) => {
+            if (err) return res.status(500).json({ error: err.message });
+
+            if (fuelTxs.length < 2) {
+                return res.json({
+                    average_consumption: null,
+                    total_distance: 0,
+                    total_fuel: 0,
+                    message: 'يحتاج إلى قراءتين على الأقل لحساب الاستهلاك'
+                });
+            }
+
+            // Calculate consumption between each pair of readings
+            let totalDistance = 0;
+            let totalFuel = 0;
+            const consumptionRecords = [];
+
+            for (let i = 1; i < fuelTxs.length; i++) {
+                const prev = fuelTxs[i - 1];
+                const curr = fuelTxs[i];
+                const distance = curr.odometer_reading - prev.odometer_reading;
+                const fuel = curr.fuel_liters || 0;
+
+                if (distance > 0 && fuel > 0) {
+                    totalDistance += distance;
+                    totalFuel += fuel;
+                    consumptionRecords.push({
+                        from_reading: prev.odometer_reading,
+                        to_reading: curr.odometer_reading,
+                        distance: distance,
+                        fuel: fuel,
+                        consumption: (distance / fuel).toFixed(2) // km per liter
+                    });
+                }
+            }
+
+            const averageConsumption = totalFuel > 0 ? (totalDistance / totalFuel).toFixed(2) : 0;
+
+            res.json({
+                average_consumption: parseFloat(averageConsumption),
+                total_distance: totalDistance,
+                total_fuel: totalFuel,
+                records: consumptionRecords
+            });
+        });
 });
 
 // Delete vehicle
