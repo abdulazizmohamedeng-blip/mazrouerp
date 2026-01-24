@@ -2,6 +2,8 @@ const Sidebar = ({ activeTab, onTabChange }) => {
     const menuItems = [
         { id: 'dashboard', label: 'لوحة التحكم', icon: 'LayoutDashboard' },
         { id: 'products', label: 'إدارة المنتجات', icon: 'Package' },
+        { id: 'foam_master', label: 'بيانات الأسفنج', icon: 'Database' },
+        { id: 'smart_invoice', label: 'فاتورة أسفنج ذكية', icon: 'Zap' },
         { id: 'invoices', label: 'الفواتير والمبيعات', icon: 'FileText' },
         { id: 'inventory', label: 'المخزون', icon: 'Warehouse' },
         { id: 'customers', label: 'العملاء', icon: 'Users' },

@@ -12,6 +12,10 @@ const App = () => {
         switch (activeTab) {
             case 'products':
                 return <ProductList />;
+            case 'foam_master':
+                return <FoamMasterData />;
+            case 'smart_invoice':
+                return <SmartFoamInvoice />;
             case 'customers':
                 return <CustomerList />;
             case 'inventory':

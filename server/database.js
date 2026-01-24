@@ -107,6 +107,20 @@ function initDB() {
             value TEXT
         )`);
 
+    // 9. Foam Master Data
+    db.run(`CREATE TABLE IF NOT EXISTS foam_types (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            code TEXT NOT NULL,
+            name TEXT NOT NULL,
+            density REAL NOT NULL,
+            price_per_m3 REAL NOT NULL,
+            default_length REAL,
+            default_width REAL,
+            default_thickness REAL,
+            notes TEXT,
+            UNIQUE(code, density)
+        )`);
+
     // Seed
     db.get("SELECT value FROM settings WHERE key = 'last_invoice_number'", (err, row) => {
       if (!row) {

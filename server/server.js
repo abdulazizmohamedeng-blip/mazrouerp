@@ -638,6 +638,53 @@ app.patch('/api/treasury/transactions/:id', (req, res) => {
     });
 });
 
+// --- FOAM TYPES API ---
+app.get('/api/foam-types', (req, res) => {
+    db.all("SELECT * FROM foam_types ORDER BY code", [], (err, rows) => {
+        if (err) {
+            console.error('[GET FOAM ERROR]', err);
+            return res.status(500).json({ error: err.message });
+        }
+        res.json(rows);
+    });
+});
+
+app.post('/api/foam-types', (req, res) => {
+    console.log('[POST FOAM] Body:', req.body);
+    const { code, name, density, price_per_m3, default_length, default_width, default_thickness, notes } = req.body;
+    const sql = `INSERT INTO foam_types (code, name, density, price_per_m3, default_length, default_width, default_thickness, notes) 
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
+    const params = [code, name, density, price_per_m3, default_length, default_width, default_thickness, notes];
+
+    db.run(sql, params, function (err) {
+        if (err) {
+            console.error('[POST FOAM ERROR]', err);
+            return res.status(400).json({ error: err.message });
+        }
+        res.json({ id: this.lastID, ...req.body });
+    });
+});
+
+app.patch('/api/foam-types/:id', (req, res) => {
+    const { code, name, density, price_per_m3, default_length, default_width, default_thickness, notes } = req.body;
+    const sql = `UPDATE foam_types SET code = ?, name = ?, density = ?, price_per_m3 = ?, 
+                 default_length = ?, default_width = ?, default_thickness = ?, notes = ? 
+                 WHERE id = ?`;
+    const params = [code, name, density, price_per_m3, default_length, default_width, default_thickness, notes, req.params.id];
+
+    db.run(sql, params, function (err) {
+        if (err) return res.status(400).json({ error: err.message });
+        res.json({ message: "Updated", changes: this.changes });
+    });
+});
+
+app.delete('/api/foam-types/:id', (req, res) => {
+    db.run("DELETE FROM foam_types WHERE id = ?", [req.params.id], function (err) {
+        if (err) return res.status(400).json({ error: err.message });
+        res.json({ message: "Deleted", changes: this.changes });
+    });
+});
+
 app.listen(PORT, () => {
     console.log(`Server running on http://localhost:${PORT}`);
 });

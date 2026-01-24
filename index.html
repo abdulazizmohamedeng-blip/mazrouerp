@@ -123,7 +123,7 @@
             var errorLog = document.getElementById('error-log');
             var errorContent = document.getElementById('error-content');
             errorLog.style.display = 'block';
-            errorContent.innerHTML += "Global Error: " + msg + "\nURL: " + url + "\nLine: " + lineNo + "\n\n";
+            errorContent.innerHTML += `Global Error: ${msg}\nURL: ${url}\nLine: ${lineNo}\n\n`;
             return false;
         };
     </script>
@@ -428,6 +428,8 @@
                 { id: 'treasury', label: 'الخزينة (الدرج)', icon: 'Banknote' },
                 { id: 'vehicles', label: 'حسابات السيارات', icon: 'Truck' },
                 { id: 'products', label: 'إدارة المنتجات', icon: 'Package' },
+                { id: 'foam_master', label: 'بيانات الأسفنج', icon: 'Database' },
+                { id: 'smart_invoice', label: 'فاتورة أسفنج ذكية', icon: 'Zap' },
                 { id: 'invoices', label: 'الفواتير والمبيعات', icon: 'FileText' },
                 { id: 'inventory', label: 'المخزون', icon: 'Warehouse' },
                 { id: 'customers', label: 'العملاء', icon: 'Users' },
@@ -1798,7 +1800,13 @@
                                 setShowForm(false);
                                 fetchInvoices();
                             } catch (error) {
-                                alert('❌ خطأ في الحفظ:\n\n' + error.message + '\n\nالرجاء التأكد من:\n1. تشغيل السيرفر (start_server.bat)\n2. السيرفر يعمل على المنفذ 3000');
+                                alert(`❌ خطأ في الحفظ:
+
+${error.message}
+
+الرجاء التأكد من:
+1. تشغيل السيرفر (start_server.bat)
+2. السيرفر يعمل على المنفذ 3000`);
                                 console.error('Save error:', error);
                             }
                         }}
@@ -2028,7 +2036,8 @@
                     fetchData();
                 } catch (err) {
                     console.error(err);
-                    alert("حدث خطأ أثناء الحفظ. تأكد من تشغيل السيرفر. \n" + err.message);
+                    alert(`حدث خطأ أثناء الحفظ. تأكد من تشغيل السيرفر. 
+${err.message}`);
                 }
             };
 
@@ -2426,7 +2435,9 @@
             };
 
             const handleDeleteVehicle = async () => {
-                if (confirm(`هل أنت متأكد من حذف السيارة "${selectedVehicle.name}"?\n\nسيتم حذف جميع المعاملات المرتبطة بها.`)) {
+                if (confirm(`هل أنت متأكد من حذف السيارة "${selectedVehicle.name}"?
+
+سيتم حذف جميع المعاملات المرتبطة بها.`)) {
                     try {
                         await window.DB.deleteVehicle(selectedVehicle.id);
                         alert('✅ تم حذف السيارة بنجاح!');
@@ -3078,10 +3089,25 @@
 
         const SmartInvoice = ({ onBack }) => {
             const [items, setItems] = React.useState([]);
+            const [foamMaster, setFoamMaster] = React.useState([]);
+
+            React.useEffect(() => {
+                const loadFoamMaster = async () => {
+                    try {
+                        const response = await fetch(`${window.DB.API_URL}/foam-types`);
+                        const data = await response.json();
+                        setFoamMaster(data);
+                    } catch (err) {
+                        console.error('Error fetching foam master data:', err);
+                    }
+                };
+                loadFoamMaster();
+            }, []);
 
             const addItem = () => {
                 setItems([...items, {
                     id: Date.now(),
+                    quickCode: '',
                     name: '',
                     qty: 1,
                     length: 2.0,
@@ -3095,6 +3121,79 @@
 
             const updateItem = (id, field, value) => {
                 setItems(items.map(item => item.id === id ? { ...item, [field]: value } : item));
+            };
+
+            const handleQuickCode = (id, code) => {
+                const upperFull = code.toUpperCase().trim();
+                const items_copy = [...items];
+                const itemIdx = items_copy.findIndex(i => i.id === id);
+                if (itemIdx === -1) return;
+
+                const item = { ...items_copy[itemIdx], quickCode: code };
+
+                // Smart Split: handles spaces, stars, dashes, 'x', and slashes
+                const parts = upperFull.split(/[\s\*\-xX\/]+/).filter(p => p.length > 0);
+
+                if (parts.length === 0) {
+                    // Clear if empty
+                    item.name = '';
+                    item.priceMeter = 0;
+                    setItems(items.map(i => i.id === id ? item : i));
+                    return;
+                }
+
+                // Find the longest combination of consecutive parts that matches a foam code
+                let matchedFoam = null;
+                let usedPartsCount = 0;
+
+                for (let i = parts.length; i >= 1; i--) {
+                    const potentialCode = parts.slice(0, i).join('');
+                    // Match against combined Code + Density
+                    const found = foamMaster.find(t => (t.code.toString() + t.density.toString()).toUpperCase() === potentialCode);
+                    if (found) {
+                        matchedFoam = found;
+                        usedPartsCount = i;
+                        break;
+                    }
+                }
+
+                if (matchedFoam) {
+                    item.name = matchedFoam.name;
+                    item.priceMeter = matchedFoam.price_per_m3;
+
+                    // 1. SET DEFAULTS from Foam Master (if available)
+                    if (matchedFoam.default_length) item.length = matchedFoam.default_length;
+                    if (matchedFoam.default_width) item.width = matchedFoam.default_width;
+                    if (matchedFoam.default_thickness) item.thickness = matchedFoam.default_thickness;
+
+                    // 2. OVERRIDE with overload dimensions if provided in the string
+                    const remainingParts = parts.slice(usedPartsCount);
+                    const parseDim = (val) => {
+                        let n = parseFloat(val);
+                        if (isNaN(n)) return null;
+                        return n > 10 ? n / 100 : n; // Convert CM to M if > 10
+                    };
+
+                    if (remainingParts[0]) {
+                        const l = parseDim(remainingParts[0]);
+                        if (l !== null) item.length = l;
+                    }
+                    if (remainingParts[1]) {
+                        const w = parseDim(remainingParts[1]);
+                        if (w !== null) item.width = w;
+                    }
+                    if (remainingParts[2]) {
+                        const t = parseDim(remainingParts[2]);
+                        if (t !== null) item.thickness = t;
+                    }
+                } else {
+                    // No match, clear the auto-filled fields
+                    item.name = '';
+                    item.priceMeter = 0;
+                }
+
+                items_copy[itemIdx] = item;
+                setItems(items_copy);
             };
 
             const removeItem = (id) => {
@@ -3179,18 +3278,27 @@
                                     </div>
 
                                     <div className="relative flex flex-col lg:flex-row gap-8 items-start text-right">
+                                        <div className="w-full lg:w-48">
+                                            <div className="flex items-center gap-4 mb-4">
+                                                <label className="text-sm font-black text-gray-400 uppercase tracking-widest">كود الصنف</label>
+                                            </div>
+                                            <input
+                                                className="w-full bg-blue-50 border-2 border-blue-100 focus:border-primary focus:bg-white focus:outline-none p-5 rounded-2xl text-xl font-black transition-all text-primary placeholder:text-blue-200"
+                                                value={item.quickCode}
+                                                onChange={e => handleQuickCode(item.id, e.target.value)}
+                                                placeholder="مثلاً: HR33"
+                                            />
+                                        </div>
+
                                         <div className="flex-1 w-full">
                                             <div className="flex items-center gap-4 mb-4">
-                                                <div className="w-10 h-10 bg-blue-50 text-primary rounded-xl flex items-center justify-center font-black">
-                                                    {idx + 1}
-                                                </div>
                                                 <label className="text-sm font-black text-gray-400 uppercase tracking-widest">وصف الصنف</label>
                                             </div>
                                             <input
                                                 className="w-full bg-slate-50/50 border-2 border-transparent focus:border-primary/20 focus:bg-white focus:outline-none p-5 rounded-2xl text-xl font-bold transition-all text-slate-800 placeholder:text-slate-300"
                                                 value={item.name}
                                                 onChange={e => updateItem(item.id, 'name', e.target.value)}
-                                                placeholder="أدخل نوع الأسفنج (مثلاً: كثافة 40)..."
+                                                placeholder="أدخل نوع الأسفنج..."
                                             />
                                         </div>
 
@@ -3611,6 +3719,107 @@
         window.VehicleList = VehicleList;
 
 
+        const FoamMasterData = ({ onBack }) => {
+            const [foamTypes, setFoamTypes] = React.useState([]);
+            const [formData, setFormData] = React.useState({
+                code: '', name: '', density: '', price_per_m3: '',
+                default_length: '', default_width: '', default_thickness: ''
+            });
+            const [isEditing, setIsEditing] = React.useState(null);
+
+            const load = async () => {
+                const res = await fetch(`${window.DB.API_URL}/foam-types`);
+                setFoamTypes(await res.json());
+            };
+            React.useEffect(() => { load(); }, []);
+
+            const handleSubmit = async (e) => {
+                e.preventDefault();
+                const method = isEditing ? 'PATCH' : 'POST';
+                const url = isEditing ? `${window.DB.API_URL}/foam-types/${isEditing}` : `${window.DB.API_URL}/foam-types`;
+
+                // Clean numbers
+                const data = { ...formData };
+                ['density', 'price_per_m3', 'default_length', 'default_width', 'default_thickness'].forEach(f => {
+                    if (data[f]) data[f] = parseFloat(data[f]);
+                });
+
+                await fetch(url, {
+                    method,
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(data)
+                });
+                setFormData({
+                    code: '', name: '', density: '', price_per_m3: '',
+                    default_length: '', default_width: '', default_thickness: ''
+                });
+                setIsEditing(null);
+                load();
+            };
+
+            return (
+                <div className="p-8">
+                    <div className="flex justify-between items-center mb-8">
+                        <h2 className="text-3xl font-bold">بيانات الأسفنج</h2>
+                    </div>
+                    <form onSubmit={handleSubmit} className="bg-white p-6 rounded-2xl shadow mb-8">
+                        <div className="grid grid-cols-4 gap-4 mb-4">
+                            <input type="text" value={formData.code} onChange={e => setFormData({ ...formData, code: e.target.value })} placeholder="الكود (مثلاً: HR)" className="border p-2 rounded" required />
+                            <input type="text" value={formData.name} onChange={e => setFormData({ ...formData, name: e.target.value })} placeholder="الاسم" className="border p-2 rounded" required />
+                            <input type="number" step="0.1" value={formData.density} onChange={e => setFormData({ ...formData, density: e.target.value })} placeholder="الكثافة" className="border p-2 rounded" required />
+                            <input type="number" step="1" value={formData.price_per_m3} onChange={e => setFormData({ ...formData, price_per_m3: e.target.value })} placeholder="السعر/م3" className="border p-2 rounded" required />
+                        </div>
+                        <div className="grid grid-cols-4 gap-4 items-center">
+                            <input type="number" step="0.01" value={formData.default_length} onChange={e => setFormData({ ...formData, default_length: e.target.value })} placeholder="الطول الافتراضي (م)" className="border p-2 rounded" />
+                            <input type="number" step="0.01" value={formData.default_width} onChange={e => setFormData({ ...formData, default_width: e.target.value })} placeholder="العرض الافتراضي (م)" className="border p-2 rounded" />
+                            <input type="number" step="0.001" value={formData.default_thickness} onChange={e => setFormData({ ...formData, default_thickness: e.target.value })} placeholder="السمك الافتراضي (م)" className="border p-2 rounded" />
+                            <button type="submit" className="bg-primary text-white font-bold h-10 rounded shadow-md hover:bg-blue-700 transition-colors">
+                                {isEditing ? 'تحديث البيانات' : 'إضافة نوع جديد'}
+                            </button>
+                        </div>
+                    </form>
+                    <div className="bg-white rounded-2xl shadow overflow-hidden">
+                        <table className="w-full text-right">
+                            <thead className="bg-gray-50 border-b">
+                                <tr>
+                                    <th className="p-4">الكود</th>
+                                    <th className="p-4">النوع</th>
+                                    <th className="p-4">الكثافة</th>
+                                    <th className="p-4">السعر/م3</th>
+                                    <th className="p-4 text-center">الأبعاد الافتراضية</th>
+                                    <th className="p-4">إجراءات</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {foamTypes.map(t => (
+                                    <tr key={t.id} className="border-b hover:bg-gray-50 transition-colors">
+                                        <td className="p-4 font-bold text-primary">{t.code}</td>
+                                        <td className="p-4">{t.name}</td>
+                                        <td className="p-4 font-bold text-gray-700">{t.density}</td>
+                                        <td className="p-4 font-bold text-emerald-600">{t.price_per_m3.toLocaleString()} ج.م</td>
+                                        <td className="p-4 text-center text-gray-500 font-medium">
+                                            {t.default_length && t.default_width ? `${t.default_length} × ${t.default_width} × ${t.default_thickness || '-'}` : 'غير محدد'}
+                                        </td>
+                                        <td className="p-4">
+                                            <button onClick={() => {
+                                                setIsEditing(t.id);
+                                                setFormData({
+                                                    ...t,
+                                                    default_length: t.default_length || '',
+                                                    default_width: t.default_width || '',
+                                                    default_thickness: t.default_thickness || ''
+                                                });
+                                            }} className="text-blue-600 hover:text-blue-800 transition-colors">تعديل</button>
+                                        </td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            );
+        };
+
         const App = () => {
             const [activeTab, setActiveTab] = React.useState('dashboard');
 
@@ -3629,6 +3838,10 @@
                         return <VehicleList />;
                     case 'products':
                         return <ProductList />;
+                    case 'smart_invoice':
+                        return <SmartInvoice onBack={() => setActiveTab('dashboard')} />;
+                    case 'foam_master':
+                        return <FoamMasterData onBack={() => setActiveTab('dashboard')} />;
                     case 'customers':
                         return <CustomerList />;
                     case 'custom_reports':
